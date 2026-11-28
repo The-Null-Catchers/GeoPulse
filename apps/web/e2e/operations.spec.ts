@@ -139,7 +139,7 @@ test('Replay verifies the synthetic route and deduplicates retried GPS points',a
  const headers={Authorization:'Bearer '+auth.access_token,'X-Workspace-ID':auth.workspace_id};
  expect((await request.patch(url+'/api/v1/settings',{headers,data:{retention_days:90,offline_seconds:120,moving_speed:1.5,stop_seconds:30}})).ok()).toBeTruthy();
  const created=await request.post(url+'/api/v1/devices',{headers,data:{name:'Replay tracker'}});expect(created.status()).toBe(201);const device=await created.json();
- expect((await request.post(url+'/api/v1/geofences',{headers,data:{name:'Replay depot',center:[34.46,31.51],radius_m:100,dwell_seconds:10}})).status()).toBe(201);
+ expect((await request.post(url+'/api/v1/geofences',{headers,data:{name:'Replay depot',center:[34.46,31.51],radius_m:100,dwell_seconds:10,alert_on_transition:true}})).status()).toBe(201);
  const routeDate=new Date();routeDate.setUTCDate(routeDate.getUTCDate()-1);routeDate.setUTCHours(12,0,0,0);
  const start=routeDate.getTime();
  const points=[{seconds:0,speed:8,lng:34.45},{seconds:10,speed:8,lng:34.4595},{seconds:20,speed:0,lng:34.46},{seconds:60,speed:0,lng:34.46},{seconds:90,speed:8,lng:34.47}].map(p=>({event_id:crypto.randomUUID(),recorded_at:new Date(start+p.seconds*1000).toISOString(),lat:31.51,lng:p.lng,speed:p.speed,bearing:90,accuracy:5}));
@@ -148,6 +148,14 @@ test('Replay verifies the synthetic route and deduplicates retried GPS points',a
  expect(await first.json()).toMatchObject({inserted:5,duplicates:0});
  const repeated=await ingest();expect(repeated.status()).toBe(202);
  expect(await repeated.json()).toMatchObject({inserted:0,duplicates:5});
+ for(const [index,name] of ['North van','South van','Depot shuttle'].entries()){
+  const created=await request.post(url+'/api/v1/devices',{headers,data:{name}});
+  expect(created.status()).toBe(201);
+  const support=await created.json();
+  const current={...points[0],event_id:crypto.randomUUID(),recorded_at:new Date().toISOString(),
+   lng:34.466+index*.006,lat:31.516-index*.004,battery_level:92-index*8};
+  expect((await request.post(url+'/api/v1/locations',{headers:{Authorization:'Bearer '+support.token},data:current})).status()).toBe(202);
+ }
 
  const params=new URLSearchParams({start:new Date(start-1000).toISOString(),end:new Date(start+100000).toISOString()});
  const replayUrl=url+'/api/v1/devices/'+device.id+'/replay/';
@@ -183,15 +191,22 @@ test('Replay verifies the synthetic route and deduplicates retried GPS points',a
  const stopRows = await stops.json() as {arrived_at:string;departed_at:string}[];
  expect(stopRows.map(stop => [Date.parse(stop.arrived_at), Date.parse(stop.departed_at)]))
   .toEqual([[start + 20_000, start + 90_000]]);
+ await page.setViewportSize({width:1440,height:1000});
  await page.goto('/');await page.getByLabel('Email',{exact:true}).fill(email);await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Open dashboard'}).click();
- await page.getByRole('button',{name:/Replay tracker/}).click();await page.getByRole('button',{name:'Replay this device'}).click();
+ await expect(page.getByTestId('live-map')).toHaveAttribute('data-fleet-features',/^[1-9]\d*$/);
+ await expect(page.getByRole('button',{name:/Depot shuttle/})).toBeVisible();
+ await page.screenshot({path:testInfo.outputPath('portfolio-live-fleet.png'),fullPage:true});
+ await page.getByRole('button',{name:/Replay tracker/}).click();
+ await expect(page.getByRole('heading',{name:'Replay tracker'})).toBeVisible();
+ await page.screenshot({path:testInfo.outputPath('portfolio-device.png'),fullPage:true});
+ await page.getByRole('button',{name:'Replay this device'}).click();
  const day=new Date(start).toISOString().slice(0,10);await page.getByLabel('Replay UTC date').fill(day);
  // Reload explicitly so the same scenario works across UTC midnight.
  await page.getByRole('button',{name:'Load history',exact:true}).click();
  await expect(page.locator('.replay-event-heading')).toContainText('5 points');
  await expect(page.getByTestId('replay-event').filter({hasText:'geofence enter'})).toContainText('Replay depot');
  await page.getByLabel('Replay event filter').selectOption('alert.');
- await expect(page.getByTestId('replay-event').filter({hasText:'alert created'})).toHaveCount(1);
+ await expect(page.getByTestId('replay-event').filter({hasText:'alert created'})).toHaveCount(3);
  await page.screenshot({path:testInfo.outputPath('synthetic-trip-alert.png'),fullPage:true});
  await page.getByLabel('Replay event filter').selectOption('all');
  const departure=page.getByTestId('replay-event').filter({hasText:'stop departure'});await expect(departure).toBeVisible();await departure.click();
@@ -200,6 +215,7 @@ test('Replay verifies the synthetic route and deduplicates retried GPS points',a
  await page.evaluate(()=>window.scrollTo(0,0));
  await page.screenshot({path:'../../docs/screenshots/historical-replay.png',fullPage:true});
  await page.screenshot({path:testInfo.outputPath('synthetic-trip-map-replay.png'),fullPage:true});
+ await page.screenshot({path:testInfo.outputPath('portfolio-historical-replay.png'),fullPage:true});
  await page.getByLabel('Replay event filter').selectOption('stop.');await expect(page.getByTestId('replay-event')).toHaveCount(2);
  await page.getByLabel('Replay start UTC').fill('23:59:58');
  await expect(page.getByTestId('replay-event')).toHaveCount(0);
@@ -207,6 +223,21 @@ test('Replay verifies the synthetic route and deduplicates retried GPS points',a
  await page.getByLabel('Replay end UTC').fill('12:00:00');
  await page.getByRole('button',{name:'Load history',exact:true}).click();
  await expect(page.getByRole('alert').filter({hasText:'Replay end time must be at or after the start time.'})).toBeVisible();
+ await page.getByRole('button',{name:'Dismiss'}).click();
+ await page.getByRole('button',{name:'Geofences',exact:true}).click();
+ await page.getByRole('button',{name:'Edit Replay depot'}).click();
+ await expect(page.getByText('Replay depot · exit')).toBeVisible();
+ await page.getByLabel('Name',{exact:true}).fill('Replay depot · synthetic');
+ await page.getByRole('button',{name:'Save changes'}).click();
+ await expect(page.getByRole('button',{name:'Edit Replay depot · synthetic'})).toBeVisible();
+ await page.getByRole('button',{name:'Disable Replay depot · synthetic'}).click();
+ await expect(page.getByRole('button',{name:'Enable Replay depot · synthetic'})).toBeVisible();
+ await page.getByRole('button',{name:'Enable Replay depot · synthetic'}).click();
+ await expect(page.getByRole('button',{name:'Disable Replay depot · synthetic'})).toBeVisible();
+ await page.screenshot({path:testInfo.outputPath('portfolio-geofences.png'),fullPage:true});
+ await page.getByRole('button',{name:/^Alerts/}).click();
+ await expect(page.getByText(/^geofence\.exit:/).first()).toBeVisible();
+ await page.screenshot({path:testInfo.outputPath('portfolio-alerts.png'),fullPage:true});
  await writeFile(testInfo.outputPath('synthetic-trip-evidence.json'), JSON.stringify({
   source: 'Synthetic browser fixture',
   checkoutSha: process.env.GITHUB_SHA ?? null,
