@@ -1058,3 +1058,102 @@ def test_history_job_timeout_defers_retry_without_blocking_other_days(client, mo
     monkeypatch.setattr(reconciliation, "apply_job", apply)
     repair_distances(client)
     assert client.portal.call(retry)[0] is None
+
+def test_operational_history_migration_fences_legacy_configuration():
+    """Migration 007 must fence pre-existing GPS from configuration added at rollout."""
+    from pathlib import Path
+
+    import psycopg
+    from psycopg import sql
+
+    migrations = Path(__file__).resolve().parents[1] / "migrations"
+    schema = "migration_" + uuid4().hex
+    workspace_id, device_id, fence_id, location_id = (uuid4() for _ in range(4))
+    legacy_at = datetime.now(timezone.utc) - timedelta(days=30)
+    polygon = "POLYGON((34.45 31.50,34.47 31.50,34.47 31.52,34.45 31.52,34.45 31.50))"
+
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema)))
+
+        # Recreate the deployed pre-007 schema and seed records that already have history.
+        for migration in sorted(migrations.glob("00[1-6]_*.sql")):
+            conn.execute(migration.read_text())
+
+        conn.execute(
+            "INSERT INTO organizations(id,name) VALUES (%s,%s)",
+            (workspace_id, "Legacy workspace"),
+        )
+        conn.execute(
+            "INSERT INTO devices(id,workspace_id,name,token_hash) VALUES (%s,%s,%s,%s)",
+            (device_id, workspace_id, "Legacy tracker", "legacy-token-hash"),
+        )
+        conn.execute(
+            """INSERT INTO geofences(id,workspace_id,name,geometry)
+               VALUES (%s,%s,%s,ST_Multi(ST_SetSRID(ST_GeomFromText(%s),4326)))""",
+            (fence_id, workspace_id, "Legacy fence", polygon),
+        )
+        conn.execute(
+            """INSERT INTO location_events(
+                   id,workspace_id,device_id,event_id,recorded_at,coordinates,speed,bearing,accuracy,source
+               ) VALUES (%s,%s,%s,%s,%s,ST_SetSRID(ST_MakePoint(34.46,31.51),4326)::geography,0,0,5,'gps')""",
+            (location_id, workspace_id, device_id, uuid4(), legacy_at),
+        )
+
+        migration_started = datetime.now(timezone.utc)
+        conn.execute((migrations / "007_operational_history.sql").read_text())
+        conn.commit()
+        migration_finished = datetime.now(timezone.utc)
+
+        legacy_policy_cutoff = conn.execute(
+            "SELECT motion_policy_since FROM organizations WHERE id=%s",
+            (workspace_id,),
+        ).fetchone()[0]
+        legacy_fence_cutoff = conn.execute(
+            "SELECT history_since FROM geofences WHERE id=%s",
+            (fence_id,),
+        ).fetchone()[0]
+
+        assert migration_started <= legacy_policy_cutoff <= migration_finished
+        assert migration_started <= legacy_fence_cutoff <= migration_finished
+        assert legacy_at < legacy_policy_cutoff
+        assert legacy_at < legacy_fence_cutoff
+
+        nullability = conn.execute(
+            """SELECT table_name,column_name,is_nullable
+               FROM information_schema.columns
+               WHERE table_schema=%s AND (
+                 (table_name='organizations' AND column_name='motion_policy_since')
+                 OR (table_name='geofences' AND column_name='history_since')
+               )""",
+            (schema,),
+        ).fetchall()
+        assert set(nullability) == {
+            ("organizations", "motion_policy_since", "NO"),
+            ("geofences", "history_since", "NO"),
+        }
+
+        # New workspaces and fences receive a cutoff automatically as well.
+        new_workspace_id, new_fence_id = uuid4(), uuid4()
+        conn.execute(
+            "INSERT INTO organizations(id,name) VALUES (%s,%s)",
+            (new_workspace_id, "New workspace"),
+        )
+        conn.execute(
+            """INSERT INTO geofences(id,workspace_id,name,geometry)
+               VALUES (%s,%s,%s,ST_Multi(ST_SetSRID(ST_GeomFromText(%s),4326)))""",
+            (new_fence_id, new_workspace_id, "New fence", polygon),
+        )
+        new_policy_cutoff = conn.execute(
+            "SELECT motion_policy_since FROM organizations WHERE id=%s",
+            (new_workspace_id,),
+        ).fetchone()[0]
+        new_fence_cutoff = conn.execute(
+            "SELECT history_since FROM geofences WHERE id=%s",
+            (new_fence_id,),
+        ).fetchone()[0]
+        assert new_policy_cutoff >= migration_finished
+        assert new_fence_cutoff >= migration_finished
+
+        conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+

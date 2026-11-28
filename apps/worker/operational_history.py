@@ -116,7 +116,7 @@ async def reconcile_motion(conn, scope, samples, affected_start, affected_end, p
             continue
         first = samples[run_start]["recorded_at"] if run_start is not None else None
         if (run_start is not None and successor >= affected_start and first <= affected_end
-                and (policy["motion_policy_since"] is None or first >= policy["motion_policy_since"])):
+                and first >= policy["motion_policy_since"]):
             trips, stops = await motion_history(conn, samples[run_start:index], successor, policy)
             changed |= await replace_motion(conn, scope, first, successor, trips, table="trips",
                                             start="started_at", end="ended_at",
@@ -139,7 +139,7 @@ async def reconcile_fence(conn, scope, samples, fence, affected_start, affected_
     left, right = None, None
     for index, sample in enumerate(samples):
         stamp = sample["recorded_at"]
-        if (fence["history_since"] and stamp < fence["history_since"]) or sample["id"] in inside:
+        if stamp < fence["history_since"] or sample["id"] in inside:
             continue
         if stamp < affected_start or (left is None and stamp <= affected_end):
             left = index

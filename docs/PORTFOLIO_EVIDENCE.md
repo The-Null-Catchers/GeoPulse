@@ -10,7 +10,7 @@ High-priority debt includes incomplete historical configuration versioning, dens
 
 ## Checks
 
-The implementation tested locally and in all seven successful GitHub Actions jobs is `790b9a670699c066ffffc9223f3c063db1118fa3`. Consult the open pull request for the checks at the current head. [Implementation CI](https://github.com/The-Null-Catchers/GeoPulse/actions/runs/46152450816) · [Pull request checks](https://github.com/The-Null-Catchers/GeoPulse/pull/19/checks)
+The current PR head is `170857d5c793d6c8e1db003d4e1b90945de77692`. All seven required GitHub Actions jobs passed on that exact revision in [final-head CI run 46154065228](https://github.com/The-Null-Catchers/GeoPulse/actions/runs/46154065228); the backend log records 109 passed and one deprecation warning. The run also published a [browser-evidence artifact from the final head](https://github.com/The-Null-Catchers/GeoPulse/actions/runs/46154065228/artifacts/15267026449). The checked-in screenshot fixture records capture SHA `790b9a670699c066ffffc9223f3c063db1118fa3`; the completed benchmark JSONs record source SHA `e42eaf3959b70e5a52313d6503f63012c9bc6a8b`, and the interrupted workload records `790b9a670699c066ffffc9223f3c063db1118fa3`. The walkthrough recording also identifies its earlier backend SHA. These remain historical, provenance-labelled artifacts and are not represented as captures or benchmarks from the final PR head. [Pull request checks](https://github.com/The-Null-Catchers/GeoPulse/pull/19/checks)
 
 | Area | Executed evidence |
 |---|---|
