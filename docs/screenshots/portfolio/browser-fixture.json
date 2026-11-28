@@ -1,0 +1,112 @@
+{
+  "source": "Synthetic browser fixture",
+  "checkoutSha": "790b9a670699c066ffffc9223f3c063db1118fa3",
+  "workflowRunId": null,
+  "browser": "158.0.8127.88",
+  "startUtc": "2026-11-27T12:00:00.000Z",
+  "inserted": 5,
+  "duplicatesIgnored": 5,
+  "points": [
+    {
+      "event_id": "e8a98748-3f3b-4ada-8a23-4f9cd2b6887f",
+      "recorded_at": "2026-11-27T12:00:00.000Z",
+      "lat": 31.51,
+      "lng": 34.45,
+      "speed": 8,
+      "bearing": 90,
+      "accuracy": 5
+    },
+    {
+      "event_id": "39efaa65-6224-40be-bfbc-59492d335407",
+      "recorded_at": "2026-11-27T12:00:10.000Z",
+      "lat": 31.51,
+      "lng": 34.4595,
+      "speed": 8,
+      "bearing": 90,
+      "accuracy": 5
+    },
+    {
+      "event_id": "c383995c-8662-4b01-b57f-d8b1b4f7f8f1",
+      "recorded_at": "2026-11-27T12:00:20.000Z",
+      "lat": 31.51,
+      "lng": 34.46,
+      "speed": 0,
+      "bearing": 90,
+      "accuracy": 5
+    },
+    {
+      "event_id": "c9e7a782-15d3-41e9-a3c5-897280c67676",
+      "recorded_at": "2026-11-27T12:01:00.000Z",
+      "lat": 31.51,
+      "lng": 34.46,
+      "speed": 0,
+      "bearing": 90,
+      "accuracy": 5
+    },
+    {
+      "event_id": "11892790-7e00-4b71-9282-46e3f389dafc",
+      "recorded_at": "2026-11-27T12:01:30.000Z",
+      "lat": 31.51,
+      "lng": 34.47,
+      "speed": 8,
+      "bearing": 90,
+      "accuracy": 5
+    }
+  ],
+  "trips": [
+    {
+      "id": "8af88576-1238-4455-94aa-ce16c3183ec6",
+      "workspace_id": "36949d35-cc8d-4243-8379-d982e5521035",
+      "device_id": "a75d17da-dcaa-466e-9e09-c059a0cba214",
+      "started_at": "2026-11-27T12:00:00+00:00",
+      "ended_at": "2026-11-27T12:01:00+00:00",
+      "distance_m": 949.9220882699999,
+      "moving_seconds": 10,
+      "idle_seconds": 50,
+      "max_speed": 8
+    },
+    {
+      "id": "450d46bf-b636-43eb-ba3b-4971f0f2a469",
+      "workspace_id": "36949d35-cc8d-4243-8379-d982e5521035",
+      "device_id": "a75d17da-dcaa-466e-9e09-c059a0cba214",
+      "started_at": "2026-11-27T12:01:30+00:00",
+      "ended_at": null,
+      "distance_m": 0,
+      "moving_seconds": 0,
+      "idle_seconds": 0,
+      "max_speed": 8
+    }
+  ],
+  "stops": [
+    {
+      "id": "a4002505-20cd-47c1-96a4-b7d377fc35fc",
+      "device_id": "a75d17da-dcaa-466e-9e09-c059a0cba214",
+      "arrived_at": "2026-11-27T12:00:20+00:00",
+      "departed_at": "2026-11-27T12:01:30+00:00",
+      "lng": 34.46,
+      "lat": 31.51
+    }
+  ],
+  "replayEvents": [
+    {
+      "kind": "geofence.enter",
+      "time": "2026-11-27T12:00:10.000Z"
+    },
+    {
+      "kind": "geofence.dwell",
+      "time": "2026-11-27T12:00:20.000Z"
+    },
+    {
+      "kind": "stop.arrival",
+      "time": "2026-11-27T12:00:20.000Z"
+    },
+    {
+      "kind": "geofence.exit",
+      "time": "2026-11-27T12:01:30.000Z"
+    },
+    {
+      "kind": "stop.departure",
+      "time": "2026-11-27T12:01:30.000Z"
+    }
+  ]
+}

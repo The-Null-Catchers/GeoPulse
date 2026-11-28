@@ -1,4 +1,6 @@
-# Validation — source milestone v0.1.0
+# Validation history
+
+For the branch validation and exact main baseline, see [Portfolio evidence](PORTFOLIO_EVIDENCE.md). Results below describe the earlier v0.1.0 milestone.
 
 ## Passed locally
 

@@ -1,0 +1,96 @@
+{
+  "source_sha": "e42eaf3959b70e5a52313d6503f63012c9bc6a8b",
+  "host": {
+    "os": "Linux-7.2.15-4-omarchy-x86_64-with-glibc2.44",
+    "cpu": "Intel(R) Core(TM) i5-1035G1 CPU @ 1.00GHz",
+    "logical_cpus": 8,
+    "ram_mib": 15763
+  },
+  "devices": 100,
+  "websocket_clients": 3,
+  "ticks": 5,
+  "warmup_ticks": 1,
+  "interval_s": 2.0,
+  "batch_size": 1,
+  "concurrency": 32,
+  "warm_probe_count": 20,
+  "requests": 500,
+  "accepted_points": 500,
+  "errors": [],
+  "received_per_client": [
+    500,
+    500,
+    500
+  ],
+  "elapsed_s_with_drain": 20.427,
+  "points_per_second_during_admission": 35.307,
+  "ingest_http_ms": {
+    "samples": 500,
+    "p50": 650.967,
+    "p95": 1798.418,
+    "p99": 2607.19
+  },
+  "websocket_end_to_end_ms": {
+    "samples": 1500,
+    "p50": 6856.221,
+    "p95": 8286.219,
+    "p99": 8872.263
+  },
+  "outbox_samples": 39,
+  "outbox_max_pending": 372.0,
+  "outbox_max_age_seconds": 7.126622,
+  "processes": {
+    "api": {
+      "cpu_seconds_during_run": 10.51,
+      "lifetime_peak_rss_mib": 154.88
+    },
+    "worker": {
+      "cpu_seconds_during_run": 13.82,
+      "lifetime_peak_rss_mib": 87.31
+    },
+    "valkey": {
+      "cpu_seconds_during_run": 0.56,
+      "lifetime_peak_rss_mib": 11.2
+    }
+  },
+  "query_http_ms": {
+    "nearby_http": {
+      "samples": 20,
+      "p50": 28.298,
+      "p95": 98.077,
+      "p99": 102.656
+    },
+    "history_page_http": {
+      "samples": 20,
+      "p50": 20.129,
+      "p95": 26.497,
+      "p99": 32.944
+    }
+  },
+  "probe_errors": {
+    "nearby_http": 0,
+    "history_page_http": 0
+  },
+  "database": {
+    "postgres": "18.6",
+    "postgis": "3.6 USE_GEOS=1 USE_PROJ=1 USE_STATS=1",
+    "warm_radius_query_ms": {
+      "samples": 20,
+      "p50": 1.339,
+      "p95": 3.071,
+      "p99": 4.268
+    },
+    "location_outbox_create_to_publish_ms": {
+      "samples": 500,
+      "p50": 6254.242,
+      "p95": 7077.407,
+      "p99": 7138.611
+    },
+    "geofence_outbox_create_to_publish_ms": {
+      "samples": 159,
+      "p50": 5665.196,
+      "p95": 7065.706,
+      "p99": 7128.281
+    }
+  }
+}
