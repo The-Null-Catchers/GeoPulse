@@ -224,6 +224,10 @@ test('Replay verifies the synthetic route and deduplicates retried GPS points',a
  await page.getByRole('button',{name:'Load history',exact:true}).click();
  await expect(page.getByRole('alert').filter({hasText:'Replay end time must be at or after the start time.'})).toBeVisible();
  await page.getByRole('button',{name:'Dismiss'}).click();
+ await page.getByRole('button',{name:/^Alerts/}).click();
+ await expect(page.locator('.alerts-list').getByText('Replay depot · exit')).toBeVisible();
+ await page.evaluate(()=>window.scrollTo(0,0));
+ await page.screenshot({path:testInfo.outputPath('portfolio-alerts.png'),fullPage:true});
  await page.getByRole('button',{name:'Geofences',exact:true}).click();
  await page.getByRole('button',{name:'Edit Replay depot'}).click();
  await expect(page.getByText('Replay depot · exit')).toBeVisible();
@@ -234,10 +238,8 @@ test('Replay verifies the synthetic route and deduplicates retried GPS points',a
  await expect(page.getByRole('button',{name:'Enable Replay depot · synthetic'})).toBeVisible();
  await page.getByRole('button',{name:'Enable Replay depot · synthetic'}).click();
  await expect(page.getByRole('button',{name:'Disable Replay depot · synthetic'})).toBeVisible();
+ await page.evaluate(()=>window.scrollTo(0,0));
  await page.screenshot({path:testInfo.outputPath('portfolio-geofences.png'),fullPage:true});
- await page.getByRole('button',{name:/^Alerts/}).click();
- await expect(page.getByText(/^geofence\.exit:/).first()).toBeVisible();
- await page.screenshot({path:testInfo.outputPath('portfolio-alerts.png'),fullPage:true});
  await writeFile(testInfo.outputPath('synthetic-trip-evidence.json'), JSON.stringify({
   source: 'Synthetic browser fixture',
   checkoutSha: process.env.GITHUB_SHA ?? null,

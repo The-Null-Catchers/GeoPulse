@@ -5,7 +5,7 @@ import json
 import logging
 import signal
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 from psycopg.types.json import Jsonb
 from fastapi.encoders import jsonable_encoder
 from geopulse.config import settings
@@ -134,20 +134,27 @@ async def route_checks(conn, event):
     )
 
 
-async def process_location(conn, payload):
-    did = payload["device_id"]
+async def process_location(conn, workspace_id, payload):
+    try:
+        did, location_id = UUID(payload["device_id"]), UUID(payload["location_id"])
+    except (TypeError, KeyError, ValueError, AttributeError):
+        return "outbox.invalid", {"reason": "invalid_location_reference"}
     dev = await one(
         conn,
-        "SELECT d.*,o.offline_seconds,o.stop_seconds,o.moving_speed FROM devices d JOIN organizations o ON o.id=d.workspace_id WHERE d.id=%s FOR UPDATE OF d",
-        (did,),
+        """SELECT d.*,o.offline_seconds,o.stop_seconds,o.moving_speed FROM devices d JOIN organizations o ON o.id=d.workspace_id
+           WHERE d.id=%s AND d.workspace_id=%s FOR UPDATE OF d""",
+        (did, workspace_id),
     )
     event = await one(
         conn,
-        "SELECT *,ST_X(coordinates::geometry) lng,ST_Y(coordinates::geometry) lat FROM location_events WHERE id=%s",
-        (payload["location_id"],),
+        """SELECT *,ST_X(coordinates::geometry) lng,ST_Y(coordinates::geometry) lat FROM location_events
+           WHERE id=%s AND workspace_id=%s AND device_id=%s""",
+        (location_id, workspace_id, did),
     )
-    if not dev or not event:
-        return "history.deleted", payload
+    if not dev:
+        return "outbox.invalid", {"reason": "unknown_device"}
+    if not event:
+        return "history.deleted", {"device_id": did}
     old = await one(
         conn,
         """SELECT *,ST_Distance(coordinates,%s::geography) delta_m,
@@ -278,8 +285,15 @@ async def drain_once():
         if not row["processed_at"]:
             topic, data = row["topic"], row["payload"]
             if topic == "location.received":
-                topic, data = await process_location(conn, data)
+                topic, data = await process_location(conn, row["workspace_id"], data)
             payload = {"id": str(row["id"]), "type": topic, "data": jsonable_encoder(data)}
+            if topic == "outbox.invalid":
+                await conn.execute(
+                    "UPDATE outbox SET processed_at=now(),published_at=now(),topic=%s,payload=%s WHERE id=%s",
+                    (topic, Jsonb(payload), row["id"]),
+                )
+                log.warning("Quarantined malformed location outbox row %s", row["id"])
+                return True
             await conn.execute(
                 "UPDATE outbox SET processed_at=now(),topic=%s,payload=%s WHERE id=%s",
                 (topic, Jsonb(payload), row["id"]),

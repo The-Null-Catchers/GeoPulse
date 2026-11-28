@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID, uuid4
@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from psycopg.types.json import Jsonb
 from psycopg import sql
 from psycopg.errors import UniqueViolation, ForeignKeyViolation
+from redis.exceptions import RedisError
 from .config import settings
 from .db import pool, redis, one, many
 from .security import (
@@ -888,7 +889,11 @@ async def realtime(socket: WebSocket, ticket: str = "", device_id: UUID | None =
     if socket.headers.get("origin") not in settings.origins:
         await socket.close(code=4403)
         return
-    raw = await redis.getdel("ticket:" + digest(ticket))
+    try:
+        raw = await redis.getdel("ticket:" + digest(ticket))
+    except RedisError:
+        await socket.close(code=1013)
+        return
     if not raw:
         await socket.close(code=4401)
         return
@@ -906,42 +911,51 @@ async def realtime(socket: WebSocket, ticket: str = "", device_id: UUID | None =
         await socket.close(code=4403)
         return
     await socket.accept()
-    pubsub = redis.pubsub()
-    await pubsub.subscribe("workspace:" + identity["workspace_id"])
-    await redis.incr("ws:connections")
-    await socket.send_json({"type": "connected", "resync_required": True})
-    last_check = time.monotonic()
+    receive = asyncio.create_task(socket.receive())
+    counted = False
     try:
-        while True:
-            msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
-            if msg:
-                payload = json.loads(msg["data"])
-                if not device_id or payload.get("data", {}).get("device_id") == str(device_id):
-                    await socket.send_json(payload)
-            if time.monotonic() - last_check > 20:
-                async with pool.connection() as conn:
-                    still_member = await one(
-                        conn,
-                        "SELECT 1 FROM memberships WHERE workspace_id=%s AND user_id=%s",
-                        (identity["workspace_id"], identity["user_id"]),
-                    )
-                if not still_member:
-                    await socket.close(code=4403)
-                    break
-                await socket.send_json({"type": "heartbeat"})
-                last_check = time.monotonic()
-            # Receive disconnect/heartbeat without blocking publication.
-            try:
-                incoming = await asyncio.wait_for(socket.receive(), timeout=0.01)
-                if incoming["type"] == "websocket.disconnect":
-                    break
-            except asyncio.TimeoutError:
-                pass
+        async with redis.pubsub() as pubsub:
+            await pubsub.subscribe("workspace:" + identity["workspace_id"])
+            if not await pubsub.get_message(timeout=5):
+                raise TimeoutError
+            await redis.incr("ws:connections")
+            counted = True
+            await asyncio.wait_for(socket.send_json({"type": "connected", "resync_required": True}), timeout=5)
+            last_check = time.monotonic()
+            while not receive.done():
+                msg = await pubsub.get_message(timeout=0.5)
+                if msg and msg["type"] == "subscribe":
+                    # Redis re-subscribed after a disconnect. The client needs a fresh REST snapshot.
+                    await asyncio.wait_for(socket.send_json({"type": "connected", "resync_required": True}), timeout=5)
+                elif msg and msg["type"] == "message":
+                    payload = json.loads(msg["data"])
+                    if not device_id or payload.get("data", {}).get("device_id") == str(device_id):
+                        await asyncio.wait_for(socket.send_json(payload), timeout=5)
+                if time.monotonic() - last_check > 20:
+                    async with pool.connection() as conn:
+                        still_member = await one(
+                            conn,
+                            "SELECT 1 FROM memberships WHERE workspace_id=%s AND user_id=%s",
+                            (identity["workspace_id"], identity["user_id"]),
+                        )
+                    if not still_member:
+                        await socket.close(code=4403)
+                        return
+                    await asyncio.wait_for(socket.send_json({"type": "heartbeat"}), timeout=5)
+                    last_check = time.monotonic()
+            if receive.result()["type"] != "websocket.disconnect":
+                await socket.close(code=1008)
+    except (TimeoutError, RedisError):
+        with suppress(WebSocketDisconnect, RuntimeError):
+            await socket.close(code=1013)
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
-        await pubsub.aclose()
-        await redis.decr("ws:connections")
+        receive.cancel()
+        await asyncio.gather(receive, return_exceptions=True)
+        if counted:
+            with suppress(RedisError):
+                await redis.decr("ws:connections")
 
 
 @app.get("/metrics", include_in_schema=False)
@@ -950,7 +964,9 @@ async def metrics():
     async with pool.connection() as conn:
         row = await one(
             conn,
-            "SELECT count(*) pending,coalesce(extract(epoch from now()-min(created_at)),0) age FROM outbox WHERE published_at IS NULL",
+            """SELECT count(*) pending,coalesce(extract(epoch FROM now()-min(created_at)),0) age,
+                      (SELECT count(*) FROM outbox WHERE topic='outbox.invalid') quarantined
+               FROM outbox WHERE published_at IS NULL""",
         )
         repairs = await one(
             conn,
@@ -962,6 +978,7 @@ async def metrics():
     )
     payload = f"geopulse_outbox_pending {row['pending']}\ngeopulse_outbox_oldest_age_seconds {row['age']}\ngeopulse_worker_heartbeat_age_seconds {worker_age}\ngeopulse_websocket_connections {int(await redis.get('ws:connections') or 0)}\n"
     payload += f"geopulse_distance_reconciliation_pending {repairs['pending']}\ngeopulse_distance_reconciliation_oldest_age_seconds {repairs['age']}\n"
+    payload += f"geopulse_outbox_quarantined {row['quarantined']}\n"
     return Response(payload, media_type="text/plain; version=0.0.4")
 
 

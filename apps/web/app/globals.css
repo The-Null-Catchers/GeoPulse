@@ -20,9 +20,11 @@
 .fence-form textarea{width:100%;background:transparent;color:inherit;border:1px solid var(--line);border-radius:8px;padding:8px;resize:vertical}
 .fence-actions,.fence-coordinates{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .fence-coordinates label{flex:1 1 100px;min-width:0}
-.fence-checkbox{display:flex!important;align-items:center;gap:8px}
+.fence-form .fence-checkbox{display:flex;align-items:center;gap:8px}
 .fence-events{grid-column:1/-1}
 .fence-events ul{list-style:none;margin:0;padding:0}
 @media(max-width:780px){.fence-manager{grid-template-columns:1fr}}
 .metrics{grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}
 .device-actions{margin:12px 0}
+
+.map-loading{position:absolute;top:60px;left:14px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;pointer-events:none}

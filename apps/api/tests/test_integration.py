@@ -950,3 +950,51 @@ def test_geofence_can_be_edited_disabled_and_reenabled(client):
     assert len(events) == 1 and events[0]["event_type"] == "enter"
     alerts = client.get("/api/v1/alerts", headers=headers).json()
     assert len(alerts) == 1 and alerts[0]["kind"].startswith("geofence.enter:")
+
+
+def test_location_outbox_quarantines_bad_reference_and_retries_publication_safely(client, monkeypatch):
+    _, headers = account(client)
+    _, foreign = account(client)
+    dev = create_device(client, headers)
+    drain(client)
+    from geopulse.db import pool, one
+    from geopulse.main import emit
+    from redis.exceptions import ConnectionError
+    from worker.main import drain_once, redis
+
+    async def poison():
+        async with pool.connection() as conn:
+            return await emit(conn, foreign["X-Workspace-ID"], "location.received",
+                              {"device_id": dev["id"], "location_id": str(uuid4())})
+
+    invalid = client.portal.call(poison)
+    assert client.portal.call(drain_once)
+    dh = {"Authorization": "Bearer " + dev["token"]}
+    assert client.post("/api/v1/locations", headers=dh, json=gps()).status_code == 202
+    publish = redis.publish
+
+    async def down(*args, **kwargs):
+        raise ConnectionError("Synthetic Redis interruption")
+
+    monkeypatch.setattr(redis, "publish", down)
+    with pytest.raises(ConnectionError, match="Synthetic Redis interruption"):
+        client.portal.call(drain_once)
+
+    async def rows():
+        async with pool.connection() as conn:
+            quarantined = await one(conn, "SELECT topic,payload FROM outbox WHERE id=%s", (invalid["id"],))
+            event = await one(conn, """SELECT id,processed_at,published_at FROM outbox
+                      WHERE workspace_id=%s AND topic='location.updated'""", (headers["X-Workspace-ID"],))
+            return quarantined, event
+
+    quarantined, previous = client.portal.call(rows)
+    assert quarantined["topic"] == "outbox.invalid"
+    assert quarantined["payload"]["data"] == {"reason": "unknown_device"}
+    assert previous["processed_at"] is not None and previous["published_at"] is None
+    monkeypatch.setattr(redis, "publish", publish)
+    drain(client)
+    _, retried = client.portal.call(rows)
+    assert retried["id"] == previous["id"] and retried["processed_at"] == previous["processed_at"]
+    assert retried["published_at"] is not None
+    assert len(client.get("/api/v1/trips", headers=headers).json()) == 1
+    assert client.get("/api/v1/trips", headers=foreign).json() == []

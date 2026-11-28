@@ -162,15 +162,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     try{
       final d=await _get(server,scope,'/devices');
       final a=await _get(server,scope,'/alerts');
-      if(mounted&&operator&&workspace==scope)setState((){
-        devices=List<Map<String,dynamic>>.from(jsonDecode(d.body));
-        alerts=List<Map<String,dynamic>>.from(jsonDecode(a.body));
-        operatorStatus='';
-      });
+      if(mounted&&operator&&workspace==scope){
+        setState((){
+          devices=List<Map<String,dynamic>>.from(jsonDecode(d.body));
+          alerts=List<Map<String,dynamic>>.from(jsonDecode(a.body));
+          operatorStatus='';
+        });
+      }
     }on FormatException catch(e){
-      if(mounted&&operator)setState((){
-        operator=false;devices=[];alerts=[];access='';operatorStatus=e.message;
-      });
+      if(mounted&&operator){
+        refreshTimer?.cancel();
+        setState((){
+          operator=false;devices=[];alerts=[];access='';operatorStatus=e.message;
+        });
+      }
     }catch(_){
       if(mounted&&operator)setState(()=>operatorStatus='Could not refresh fleet data. Retrying.');
     }finally{
