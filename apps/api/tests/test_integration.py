@@ -998,3 +998,61 @@ def test_location_outbox_quarantines_bad_reference_and_retries_publication_safel
     assert retried["published_at"] is not None
     assert len(client.get("/api/v1/trips", headers=headers).json()) == 1
     assert client.get("/api/v1/trips", headers=foreign).json() == []
+
+
+@pytest.mark.parametrize("provider_status, payload, expected", [
+    (400, {"code": "NoRoute"}, 422),
+    (400, {"code": "NoSegment"}, 422),
+    (503, {"code": "Unavailable"}, 503),
+])
+def test_osrm_adapter_distinguishes_no_route_from_unavailability(client, monkeypatch, provider_status, payload, expected):
+    from geopulse import main
+    from httpx import AsyncClient, MockTransport, Response
+
+    _, headers = account(client)
+    monkeypatch.setattr(main.settings, "routing_url", "http://routing.test")
+    monkeypatch.setattr(main.httpx, "AsyncClient", lambda **kwargs: AsyncClient(
+        transport=MockTransport(lambda _: Response(provider_status, json=payload)), **kwargs,
+    ))
+    response = client.post("/api/v1/routes", headers=headers, json={
+        "name": "Synthetic probe", "waypoints": [[7.42068, 43.7326], [7.4257, 43.7412]],
+    })
+    assert response.status_code == expected, response.text
+    assert client.get("/api/v1/routes", headers=headers).json() == []
+
+
+def test_history_job_timeout_defers_retry_without_blocking_other_days(client, monkeypatch):
+    from geopulse.db import pool, one
+    from worker import reconciliation
+
+    _, headers = account(client)
+    dev = create_device(client, headers)
+    day = datetime.now(timezone.utc).date()
+    assert client.post("/api/v1/analytics/distance/recalculate", headers=headers, params={
+        "start": day.isoformat(), "end": day.isoformat(), "device_id": dev["id"],
+    }).status_code == 202
+    apply = reconciliation.apply_job
+
+    async def blocked(conn, job, policy, cutoff):
+        await apply(conn, job, policy, cutoff)
+        if job["date"] == day:
+            raise TimeoutError
+
+    monkeypatch.setattr(reconciliation, "apply_job", blocked)
+    repair_distances(client)
+
+    async def retry():
+        async with pool.connection() as conn:
+            waiting = await one(conn,
+                """UPDATE distance_reconciliation_jobs SET available_at=now() WHERE device_id=%s
+                   RETURNING date,attempts""", (dev["id"],))
+            metrics = await one(conn, "SELECT count(*) count FROM historical_metrics WHERE device_id=%s AND date=%s",
+                                (dev["id"], day))
+            return waiting, metrics
+
+    waiting, metrics = client.portal.call(retry)
+    assert waiting == {"date": day, "attempts": 1}
+    assert metrics["count"] == 0  # Writes made before the timeout rolled back.
+    monkeypatch.setattr(reconciliation, "apply_job", apply)
+    repair_distances(client)
+    assert client.portal.call(retry)[0] is None

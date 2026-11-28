@@ -609,12 +609,14 @@ async def route(body: RouteCreate, ws=Depends(require("dispatcher"))):
                 f"{settings.routing_url}/route/v1/driving/{coordinates}",
                 params={"overview": "full", "geometries": "geojson"},
             )
-            response.raise_for_status()
             data = response.json()
-            if data.get("code") != "Ok" or not data.get("routes"):
+            if data.get("code") in ("NoRoute", "NoSegment"):
                 raise HTTPException(422, "No road route found")
+            response.raise_for_status()
+            if data.get("code") != "Ok" or not data.get("routes"):
+                raise HTTPException(503, "Routing engine returned an unusable response")
             result = data["routes"][0]
-    except httpx.HTTPError:
+    except (httpx.HTTPError, ValueError, AttributeError):
         raise HTTPException(503, "Routing engine unavailable") from None
     rid = uuid4()
     async with pool.connection() as conn:

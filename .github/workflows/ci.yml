@@ -69,6 +69,8 @@ jobs:
       - run: python3 scripts/mobile-bootstrap.py
       - working-directory: apps/mobile
         run: flutter pub get && flutter analyze && flutter test
+      - working-directory: apps/mobile
+        run: flutter build apk --debug
   docker:
     runs-on: ubuntu-latest
     steps:

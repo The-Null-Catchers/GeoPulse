@@ -230,7 +230,7 @@ test('Replay verifies the synthetic route and deduplicates retried GPS points',a
  await page.screenshot({path:testInfo.outputPath('portfolio-alerts.png'),fullPage:true});
  await page.getByRole('button',{name:'Geofences',exact:true}).click();
  await page.getByRole('button',{name:'Edit Replay depot'}).click();
- await expect(page.getByText('Replay depot · exit')).toBeVisible();
+ await expect(page.locator('.fence-events').getByText('Replay depot · exit',{exact:true})).toBeVisible();
  await page.getByLabel('Name',{exact:true}).fill('Replay depot · synthetic');
  await page.getByRole('button',{name:'Save changes'}).click();
  await expect(page.getByRole('button',{name:'Edit Replay depot · synthetic'})).toBeVisible();
