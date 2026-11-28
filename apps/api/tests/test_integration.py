@@ -1006,11 +1006,13 @@ def test_location_outbox_quarantines_bad_reference_and_retries_publication_safel
     (503, {"code": "Unavailable"}, 503),
 ])
 def test_osrm_adapter_distinguishes_no_route_from_unavailability(client, monkeypatch, provider_status, payload, expected):
+    from dataclasses import replace
+
     from geopulse import main
     from httpx import AsyncClient, MockTransport, Response
 
     _, headers = account(client)
-    monkeypatch.setattr(main.settings, "routing_url", "http://routing.test")
+    monkeypatch.setattr(main, "settings", replace(main.settings, routing_url="http://routing.test"))
     monkeypatch.setattr(main.httpx, "AsyncClient", lambda **kwargs: AsyncClient(
         transport=MockTransport(lambda _: Response(provider_status, json=payload)), **kwargs,
     ))
