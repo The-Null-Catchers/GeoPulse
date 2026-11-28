@@ -832,3 +832,121 @@ def test_distance_repair_excludes_expired_samples_before_retention_cleanup(clien
     rows = client.get("/api/v1/analytics/distance", headers=h, params=params).json()
     # The expired A->B segment is absent even while its raw GPS row awaits retention cleanup.
     assert 110 < sum(row["distance_m"] for row in rows) < 113
+
+
+def test_operational_repair_rebuilds_closed_intervals_without_rewriting_alerts(client, monkeypatch):
+    _, headers = account(client)
+    _, foreign = account(client)
+    dev = create_device(client, headers)
+    dh = {"Authorization": "Bearer " + dev["token"]}
+    assert client.patch("/api/v1/settings", headers=headers, json={
+        "retention_days": 90, "offline_seconds": 30, "moving_speed": 1.5, "stop_seconds": 30,
+    }).status_code == 200
+    fence = client.post("/api/v1/geofences", headers=headers, json={
+        "name": "Reconciliation depot", "center": [34.46, 31.51], "radius_m": 90, "dwell_seconds": 25,
+        "alert_on_transition": True,
+    })
+    assert fence.status_code == 201, fence.text
+    base = datetime.now(timezone.utc) + timedelta(seconds=1)
+    positions = {0: (34.45, 0), 40: (34.45, 0), 50: (34.45955, 5), 60: (34.4601, 0),
+                 76: (34.4601, 0), 92: (34.4601, 0), 105: (34.47, 5), 140: (34.47, 5)}
+
+    def stamp(sec):
+        return base + timedelta(seconds=sec)
+
+    def point(sec):
+        lng, speed = positions[sec]
+        return gps(stamp(sec), lng=lng, speed=speed)
+
+    def batch(points):
+        response = client.post("/api/v1/locations/batch", headers=dh, json={"points": points})
+        assert response.status_code == 202, response.text
+        return response.json()
+
+    def get(path, auth=headers):
+        return client.get("/api/v1/" + path, headers=auth).json()
+
+    def fence_times(events):
+        return {e["event_type"]: datetime.fromisoformat(e["recorded_at"]) for e in events}
+
+    assert batch([point(sec) for sec in (0, 40, 60, 92, 105, 140)])["inserted"] == 6
+    drain(client)
+    old_alerts = get("alerts")
+    old_snapshot = get("devices")[0]
+    assert fence_times(get("geofence-events")) == {"enter": stamp(60), "dwell": stamp(92), "exit": stamp(105)}
+    assert len(old_alerts) == 3
+
+    late = [point(50), point(76)]
+    assert batch(late)["inserted"] == 2
+    drain(client)
+
+    from worker import reconciliation
+
+    original = reconciliation.emit
+
+    async def fail_notify(conn, workspace_id, topic, payload):
+        if topic == "history.reconciled":
+            raise RuntimeError("Interrupted historical repair")
+        return await original(conn, workspace_id, topic, payload)
+
+    monkeypatch.setattr(reconciliation, "emit", fail_notify)
+    with pytest.raises(RuntimeError, match="Interrupted historical repair"):
+        client.portal.call(reconciliation.reconcile_once)
+    assert fence_times(get("geofence-events"))["enter"] == stamp(60)
+    assert get("stops") == []
+    monkeypatch.setattr(reconciliation, "emit", original)
+    repair_distances(client)
+    events = get("geofence-events")
+    assert fence_times(events) == {"enter": stamp(50), "dwell": stamp(76), "exit": stamp(105)}
+    assert get("geofence-events", foreign) == []
+    assert get("alerts") == old_alerts
+    snapshot = get("devices")[0]
+    assert {key: snapshot[key] for key in ("recorded_at", "lng", "state")} == {
+        key: old_snapshot[key] for key in ("recorded_at", "lng", "state")
+    }
+    repaired_trips = get("trips")
+    assert [(datetime.fromisoformat(row["started_at"]), row["ended_at"] and datetime.fromisoformat(row["ended_at"]))
+            for row in reversed(repaired_trips)] == [(stamp(50), stamp(92)), (stamp(105), stamp(105)), (stamp(140), None)]
+    stops = get("stops")
+    assert [(datetime.fromisoformat(row["arrived_at"]), datetime.fromisoformat(row["departed_at"]))
+            for row in stops] == [(stamp(60), stamp(105))]
+    assert batch(late)["duplicates"] == 2
+    drain(client)
+    repair_distances(client)
+    assert get("geofence-events") == events and get("trips") == repaired_trips and get("stops") == stops
+    params = {"start": base.date().isoformat(), "end": base.date().isoformat(), "device_id": dev["id"],
+              "include_history": True}
+    assert client.post("/api/v1/analytics/distance/recalculate", headers=foreign, params=params).status_code == 404
+    assert client.post("/api/v1/analytics/distance/recalculate", headers=headers, params=params).status_code == 202
+    repair_distances(client)
+    assert get("geofence-events") == events and get("trips") == repaired_trips and get("stops") == stops
+    assert client.delete(f"/api/v1/devices/{dev['id']}/history", headers=headers).status_code == 204
+    assert all(get(path) == [] for path in ("geofence-events", "trips", "stops", "alerts"))
+
+
+def test_geofence_can_be_edited_disabled_and_reenabled(client):
+    _, headers = account(client)
+    _, foreign = account(client)
+    dev = create_device(client, headers)
+    dh = {"Authorization": "Bearer " + dev["token"]}
+    created = client.post("/api/v1/geofences", headers=headers, json={
+        "name": "Depot", "center": [34.46, 31.51], "radius_m": 80, "alert_on_transition": True,
+    })
+    assert created.status_code == 201, created.text
+    url = "/api/v1/geofences/" + created.json()["id"]
+    assert client.patch(url, headers=foreign, json={"enabled": False}).status_code == 404
+    assert client.patch(url, headers=headers, json={"center": [181, 0], "radius_m": 200}).status_code == 422
+    assert client.patch(url, headers=headers, json={"name": "East depot", "dwell_seconds": 5}).json()["name"] == "East depot"
+    assert client.patch(url, headers=headers, json={"enabled": False}).json()["enabled"] is False
+    base = datetime.now(timezone.utc)
+    assert client.post("/api/v1/locations", headers=dh, json=gps(base)).status_code == 202
+    drain(client)
+    assert client.get("/api/v1/geofence-events", headers=headers).json() == []
+    shape = {"type": "MultiPolygon", "coordinates": [spatial_polygon()["coordinates"]]}
+    assert client.patch(url, headers=headers, json={"enabled": True, "geometry": shape}).status_code == 200
+    assert client.post("/api/v1/locations", headers=dh, json=gps(base + timedelta(seconds=5))).status_code == 202
+    drain(client)
+    events = client.get("/api/v1/geofence-events", headers=headers).json()
+    assert len(events) == 1 and events[0]["event_type"] == "enter"
+    alerts = client.get("/api/v1/alerts", headers=headers).json()
+    assert len(alerts) == 1 and alerts[0]["kind"].startswith("geofence.enter:")

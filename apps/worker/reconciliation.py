@@ -4,18 +4,22 @@ from datetime import datetime, time, timedelta, timezone
 
 from geopulse.db import pool, one
 from geopulse.main import emit
+from worker.operational_history import reconcile_history
 
 
 async def schedule_distance(conn, event):
     # A new sample changes its incoming segment and its successor's incoming segment.
     # Valid segments span at most offline_seconds (at most one day), hence two UTC days suffice.
     day = event["recorded_at"].astimezone(timezone.utc).date()
-    for affected in (day, day + timedelta(days=1)):
-        await conn.execute(
-            """INSERT INTO distance_reconciliation_jobs(workspace_id,device_id,date)
-               VALUES (%s,%s,%s) ON CONFLICT DO NOTHING""",
-            (event["workspace_id"], event["device_id"], affected),
-        )
+    await conn.execute(
+        """INSERT INTO distance_reconciliation_jobs(workspace_id,device_id,date,history_start,history_end)
+           VALUES (%s,%s,%s,%s,%s), (%s,%s,%s,NULL,NULL)
+           ON CONFLICT (workspace_id,device_id,date) DO UPDATE SET
+             history_start=least(distance_reconciliation_jobs.history_start,excluded.history_start),
+             history_end=greatest(distance_reconciliation_jobs.history_end,excluded.history_end)""",
+        (event["workspace_id"], event["device_id"], day, event["recorded_at"], event["recorded_at"],
+         event["workspace_id"], event["device_id"], day + timedelta(days=1)),
+    )
 
 
 async def reconcile_once():
@@ -34,18 +38,20 @@ async def reconcile_once():
             return False
         dev = await one(
             conn,
-            """SELECT d.id,o.offline_seconds,o.retention_days FROM devices d
+            """SELECT d.id,o.offline_seconds,o.retention_days,o.stop_seconds,o.moving_speed,o.motion_policy_since
+               FROM devices d
                JOIN organizations o ON o.id=d.workspace_id
                WHERE d.id=%s AND d.workspace_id=%s FOR UPDATE OF d""",
             (job["device_id"], job["workspace_id"]),
         )
         if not dev:
             return False  # Concurrent device erasure cascades the job.
-        if not await one(
+        job = await one(
             conn,
-            "SELECT date FROM distance_reconciliation_jobs WHERE workspace_id=%s AND device_id=%s AND date=%s FOR UPDATE",
+            "SELECT * FROM distance_reconciliation_jobs WHERE workspace_id=%s AND device_id=%s AND date=%s FOR UPDATE",
             (job["workspace_id"], job["device_id"], job["date"]),
-        ):
+        )
+        if not job:
             return False  # History erasure may have removed this job while the device lock was held.
         # Admission may have queued more points while we waited for the device lock.
         if await one(
@@ -98,6 +104,9 @@ async def reconcile_once():
             await emit(conn, job["workspace_id"], "metrics.updated", {
                 "device_id": job["device_id"], "date": day, "distance_m": distance,
             })
+            if job["history_start"] is not None and job["history_end"] >= retention_cutoff:
+                if await reconcile_history(conn, job, dev, retention_cutoff):
+                    await emit(conn, job["workspace_id"], "history.reconciled", {"device_id": job["device_id"]})
         await conn.execute(
             "DELETE FROM distance_reconciliation_jobs WHERE workspace_id=%s AND device_id=%s AND date=%s",
             (job["workspace_id"], job["device_id"], day),

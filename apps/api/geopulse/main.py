@@ -40,6 +40,8 @@ from .schemas import (
     Location,
     Batch,
     Fence,
+    FenceShape,
+    FenceUpdate,
     RouteCreate,
     Optimization,
     Assignment,
@@ -120,10 +122,10 @@ async def foreign_key(request, exc):
     )
 
 
-async def audit(conn, ws, action, resource):
+async def audit(conn, ws, action, resource, metadata=None):
     await conn.execute(
-        "INSERT INTO audit_logs(id,workspace_id,user_id,action,resource_id) VALUES (%s,%s,%s,%s,%s)",
-        (uuid4(), ws["id"], ws["user_id"], action, resource),
+        "INSERT INTO audit_logs(id,workspace_id,user_id,action,resource_id,metadata) VALUES (%s,%s,%s,%s,%s,%s)",
+        (uuid4(), ws["id"], ws["user_id"], action, resource, Jsonb(jsonable_encoder(metadata or {}))),
     )
 
 
@@ -375,6 +377,7 @@ async def rotate_device_token(device_id: UUID, ws=Depends(require("admin"))):
 @app.delete("/api/v1/devices/{device_id}/history", status_code=204)
 async def delete_history(device_id: UUID, ws=Depends(require("admin"))):
     async with pool.connection() as conn:
+        await conn.execute("SELECT pg_advisory_xact_lock(824132)")
         row = await one(
             conn, "SELECT id FROM devices WHERE id=%s AND workspace_id=%s FOR UPDATE", (device_id, ws["id"])
         )
@@ -503,41 +506,80 @@ async def fences(ws=Depends(workspace)):
     async with pool.connection() as conn:
         return await many(
             conn,
-            "SELECT id,name,enabled,dwell_seconds,ST_AsGeoJSON(geometry)::json geometry FROM geofences WHERE workspace_id=%s ORDER BY name LIMIT 1000",
+            "SELECT id,name,enabled,dwell_seconds,alert_on_transition,ST_AsGeoJSON(geometry)::json geometry FROM geofences WHERE workspace_id=%s ORDER BY name LIMIT 1000",
             (ws["id"],),
         )
+
+
+async def fence_geometry(conn, body: FenceShape):
+    if body.geometry is not None:
+        geometry = await one(conn, "SELECT ST_SetSRID(ST_GeomFromGeoJSON(%s),4326) g", (json.dumps(body.geometry),))
+    elif body.center is not None and body.radius_m is not None:
+        lng, lat = body.center
+        if not -180 <= lng <= 180 or not -90 <= lat <= 90:
+            raise HTTPException(422, "Invalid center")
+        geometry = await one(
+            conn,
+            "SELECT ST_Buffer(ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography,%s)::geometry g",
+            (lng, lat, body.radius_m),
+        )
+    else:
+        raise HTTPException(422, "Provide polygon geometry or center and radius_m")
+    valid = await one(
+        conn, "SELECT ST_IsValid(%s::geometry) valid, ST_IsEmpty(%s::geometry) empty", (geometry["g"], geometry["g"]),
+    )
+    if not valid["valid"] or valid["empty"]:
+        raise HTTPException(422, "Invalid polygon topology")
+    return geometry["g"]
 
 
 @app.post("/api/v1/geofences", status_code=201)
 async def create_fence(body: Fence, ws=Depends(require("dispatcher"))):
     fid = uuid4()
     async with pool.connection() as conn:
-        if body.geometry is not None:
-            geometry = await one(conn, "SELECT ST_SetSRID(ST_GeomFromGeoJSON(%s),4326) g", (json.dumps(body.geometry),))
-        elif body.center is not None and body.radius_m is not None:
-            lng, lat = body.center
-            if not -180 <= lng <= 180 or not -90 <= lat <= 90:
-                raise HTTPException(422, "Invalid center")
-            geometry = await one(
-                conn,
-                "SELECT ST_Buffer(ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography,%s)::geometry g",
-                (lng, lat, body.radius_m),
-            )
-        else:
-            raise HTTPException(422, "Provide polygon geometry or center and radius_m")
-        valid = await one(
-            conn,
-            "SELECT ST_IsValid(%s::geometry) valid, ST_IsEmpty(%s::geometry) empty",
-            (geometry["g"], geometry["g"]),
-        )
-        if not valid["valid"] or valid["empty"]:
-            raise HTTPException(422, "Invalid polygon topology")
+        geometry = await fence_geometry(conn, body)
         await conn.execute(
-            "INSERT INTO geofences(id,workspace_id,name,geometry,dwell_seconds) VALUES (%s,%s,%s,ST_Multi(%s::geometry),%s)",
-            (fid, ws["id"], body.name, geometry["g"], body.dwell_seconds),
+            """INSERT INTO geofences(id,workspace_id,name,geometry,dwell_seconds,alert_on_transition)
+               VALUES (%s,%s,%s,ST_Multi(%s::geometry),%s,%s)""",
+            (fid, ws["id"], body.name, geometry, body.dwell_seconds, body.alert_on_transition),
         )
         await audit(conn, ws, "geofence.created", fid)
     return {"id": fid, "name": body.name}
+
+
+@app.patch("/api/v1/geofences/{fence_id}")
+async def update_fence(fence_id: UUID, body: FenceUpdate, ws=Depends(require("dispatcher"))):
+    async with pool.connection() as conn:
+        await conn.execute("SELECT pg_advisory_xact_lock(824132)")
+        old = await one(conn, "SELECT * FROM geofences WHERE workspace_id=%s AND id=%s FOR UPDATE", (ws["id"], fence_id))
+        if not old:
+            raise HTTPException(404, "Geofence not found")
+        shape_change = any(value is not None for value in (body.geometry, body.center, body.radius_m))
+        geometry = await fence_geometry(conn, body) if shape_change else old["geometry"]
+        enabled = old["enabled"] if body.enabled is None else body.enabled
+        dwell = old["dwell_seconds"] if body.dwell_seconds is None else body.dwell_seconds
+        alerts = old["alert_on_transition"] if body.alert_on_transition is None else body.alert_on_transition
+        reset = shape_change or enabled != old["enabled"] or dwell != old["dwell_seconds"]
+        fence = await one(
+            conn,
+            """UPDATE geofences SET name=%s, geometry=ST_Multi(%s::geometry),enabled=%s,dwell_seconds=%s,
+                 alert_on_transition=%s,history_since=CASE WHEN %s THEN statement_timestamp() ELSE history_since END
+               WHERE workspace_id=%s AND id=%s
+               RETURNING id,name,enabled,dwell_seconds,alert_on_transition,ST_AsGeoJSON(geometry)::json geometry""",
+            (body.name or old["name"], geometry, enabled, dwell, alerts, reset, ws["id"], fence_id),
+        )
+        if reset:
+            await conn.execute("DELETE FROM geofence_state WHERE workspace_id=%s AND geofence_id=%s", (ws["id"], fence_id))
+        if reset or alerts != old["alert_on_transition"]:
+            kinds = [f"geofence.{kind}:{fence_id}" for kind in ("enter", "exit")]
+            if reset:
+                kinds.append(f"geofence.dwell:{fence_id}")
+            await conn.execute(
+                """UPDATE alerts SET state='resolved',resolved_at=now()
+                   WHERE workspace_id=%s AND kind=ANY(%s) AND state<>'resolved'""", (ws["id"], kinds),
+            )
+        await audit(conn, ws, "geofence.updated", fence_id)
+    return fence
 
 
 @app.get("/api/v1/geofence-events")
@@ -642,22 +684,30 @@ async def update_alert(alert_id: UUID, body: AlertUpdate, ws=Depends(require("op
 @app.get("/api/v1/overview")
 async def overview(ws=Depends(workspace)):
     async with pool.connection() as conn:
-        fleet = await devices(ws=ws, limit=1000, offset=0, status=None, team_id=None)
         counts = {
-            s: sum(d["state"] == s for d in fleet)
+            s: 0
             for s in ("moving", "idle", "stopped", "offline", "unknown", "online")
         }
+        for row in await many(
+            conn,
+            """SELECT CASE WHEN NOT d.active OR d.last_seen IS NULL THEN 'unknown'
+                           WHEN d.last_seen<now()-make_interval(secs=>o.offline_seconds) THEN 'offline'
+                           ELSE coalesce(s.state,'online') END AS state,count(*) AS count
+               FROM devices d JOIN organizations o ON o.id=d.workspace_id
+               LEFT JOIN device_status s ON s.device_id=d.id
+               WHERE d.workspace_id=%s GROUP BY 1""", (ws["id"],),
+        ):
+            counts[row["state"]] = row["count"]
         totals = await one(
             conn,
             """SELECT (SELECT count(*) FROM trips WHERE workspace_id=%s AND ended_at IS NULL) active_trips,
                (SELECT coalesce(sum(distance_m),0) FROM historical_metrics
-                WHERE workspace_id=%s AND date=(now() AT TIME ZONE 'UTC')::date) distance_today_m""",
-            (ws["id"], ws["id"]),
+                WHERE workspace_id=%s AND date=(now() AT TIME ZONE 'UTC')::date) distance_today_m,
+               (SELECT count(*) FROM geofences WHERE workspace_id=%s AND enabled) active_geofences,
+               (SELECT count(*) FROM alerts WHERE workspace_id=%s AND state<>'resolved') open_alerts""",
+            (ws["id"], ws["id"], ws["id"], ws["id"]),
         )
-        alert_count = await one(
-            conn, "SELECT count(*) open_alerts FROM alerts WHERE workspace_id=%s AND state<>'resolved'", (ws["id"],)
-        )
-    return {"devices": len(fleet), "states": counts, **totals, **alert_count, "fleet_limit": 1000}
+    return {"devices": sum(counts.values()), "states": counts, **totals, "fleet_limit": 1000}
 
 
 @app.get("/api/v1/trips")
@@ -955,9 +1005,14 @@ from .schemas import WorkspaceSettings, RoleUpdate  # noqa: E402
 @app.patch("/api/v1/settings")
 async def workspace_settings(body: WorkspaceSettings, ws=Depends(require("admin"))):
     async with pool.connection() as conn:
+        await conn.execute("SELECT pg_advisory_xact_lock(824132)")
         await conn.execute(
-            "UPDATE organizations SET retention_days=%s,offline_seconds=%s,moving_speed=%s,stop_seconds=%s WHERE id=%s",
-            (body.retention_days, body.offline_seconds, body.moving_speed, body.stop_seconds, ws["id"]),
+            """UPDATE organizations SET retention_days=%s,offline_seconds=%s,moving_speed=%s,stop_seconds=%s,
+                 motion_policy_since=CASE WHEN (offline_seconds,moving_speed,stop_seconds)
+                   IS DISTINCT FROM (%s::int,%s::real,%s::int) THEN statement_timestamp() ELSE motion_policy_since END
+               WHERE id=%s""",
+            (body.retention_days, body.offline_seconds, body.moving_speed, body.stop_seconds,
+             body.offline_seconds, body.moving_speed, body.stop_seconds, ws["id"]),
         )
         await audit(conn, ws, "configuration.updated", ws["id"])
     return body
