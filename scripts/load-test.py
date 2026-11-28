@@ -78,6 +78,7 @@ async def sql_evidence(database, workspace, samples, started):
 
 
 async def run(args):
+    source_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()  # noqa: S603, S607
     async with httpx.AsyncClient(trust_env=False, base_url=args.url, timeout=30,
                                  limits=httpx.Limits(max_connections=args.concurrency)) as client:
         uid = uuid4().hex[:12]
@@ -205,7 +206,7 @@ async def run(args):
                     "lifetime_peak_rss_mib": after[1]}
             for label, after in process_sample(processes).items() if label in resources_before
         }
-        probes = {}
+        probes, probe_errors = {}, {}
         for label, path, params in [
             ("nearby_http", "/api/v1/devices/nearby", {"lng": 34.46, "lat": 31.51, "radius": 2500}),
             ("history_page_http", f"/api/v1/devices/{devices[0]['id']}/replay/points", {
@@ -214,15 +215,26 @@ async def run(args):
             }),
         ]:
             samples = []
+            failed = 0
             for index in range(args.probes + 1):
                 before = time.perf_counter()
-                response = await client.get(path, headers=headers, params=params)
-                response.raise_for_status()
+                try:
+                    response = await client.get(path, headers=headers, params=params)
+                    response.raise_for_status()
+                except httpx.HTTPError:
+                    failed += 1
+                    continue
                 if index:
                     samples.append((time.perf_counter() - before) * 1000)
             probes[label] = summary(samples)
+            probe_errors[label] = failed
+        try:
+            database = await sql_evidence(os.getenv("BENCHMARK_DATABASE_URL"), workspace, args.probes, measured_start)
+        except psycopg.Error as error:
+            database = None
+            probe_errors["database"] = type(error).__name__
         report = {
-            "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),  # noqa: S603, S607
+            "source_sha": source_sha,
             "host": host(), "devices": args.devices, "websocket_clients": args.clients,
             "ticks": args.ticks, "warmup_ticks": args.warmup, "interval_s": args.interval,
             "batch_size": args.batch_size, "concurrency": args.concurrency, "warm_probe_count": args.probes,
@@ -232,8 +244,7 @@ async def run(args):
             "ingest_http_ms": summary(http_latencies), "websocket_end_to_end_ms": summary(delivery),
             "outbox_samples": len(backlog_samples), "outbox_max_pending": max((n for n, _ in backlog_samples), default=None),
             "outbox_max_age_seconds": max((age for _, age in backlog_samples), default=None),
-            "processes": resources, "query_http_ms": probes,
-            "database": await sql_evidence(os.getenv("BENCHMARK_DATABASE_URL"), workspace, args.probes, measured_start),
+            "processes": resources, "query_http_ms": probes, "probe_errors": probe_errors, "database": database,
         }
         print(json.dumps(report, indent=2))
         if args.output:

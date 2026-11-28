@@ -374,8 +374,9 @@ async def run():
                         await asyncio.wait_for(stopping.wait(), timeout=0.1)
                     except asyncio.TimeoutError:
                         pass
-            except Exception:
-                log.exception("Worker iteration failed; durable outbox will retry")
+            except Exception as error:
+                # Database and network exceptions can include parameter values or request details.
+                log.error("Worker iteration failed; durable outbox will retry (%s)", type(error).__name__)
                 try:
                     await asyncio.wait_for(stopping.wait(), timeout=1)
                 except asyncio.TimeoutError:
