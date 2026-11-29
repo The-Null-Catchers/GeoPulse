@@ -5,7 +5,7 @@ import json
 import logging
 import signal
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 from psycopg.types.json import Jsonb
 from fastapi.encoders import jsonable_encoder
 from geopulse.config import settings
@@ -13,6 +13,7 @@ from geopulse.db import pool, redis, one, many
 from geopulse.main import emit
 from geospatial import state
 from geopulse.webhooks import enqueue
+from worker.operational_history import fence_transition
 from worker.reconciliation import schedule_distance, reconcile_once
 
 log = logging.getLogger("worker")
@@ -50,20 +51,10 @@ async def geofences(conn, event):
         (event["coordinates"], event["device_id"], event["workspace_id"]),
     )
     for fence in fences:
-        kind = None
-        entered_at = fence["entered_at"]
-        dwell_sent = fence["dwell_sent"] or False
-        if fence["covered"] and not fence["inside"]:
-            kind, entered_at, dwell_sent = "enter", event["recorded_at"], False
-        elif not fence["covered"] and fence["inside"]:
-            kind, entered_at, dwell_sent = "exit", None, False
-        elif (
-            fence["covered"]
-            and entered_at
-            and not dwell_sent
-            and (event["recorded_at"] - entered_at).total_seconds() >= fence["dwell_seconds"]
-        ):
-            kind, dwell_sent = "dwell", True
+        kind, entered_at, dwell_sent = fence_transition(
+            fence["inside"], fence["entered_at"], fence["dwell_sent"] or False,
+            fence["covered"], event["recorded_at"], fence["dwell_seconds"],
+        )
         await conn.execute(
             """INSERT INTO geofence_state(device_id,geofence_id,workspace_id,inside,entered_at,dwell_sent)
           VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(device_id,geofence_id) DO UPDATE
@@ -106,6 +97,11 @@ async def geofences(conn, event):
                 )
             elif kind == "exit":
                 await resolve(conn, event["workspace_id"], event["device_id"], "geofence.dwell:" + str(fence["id"]))
+            if fence["alert_on_transition"] and kind in ("enter", "exit"):
+                opposite = "exit" if kind == "enter" else "enter"
+                await resolve(conn, event["workspace_id"], event["device_id"], f"geofence.{opposite}:{fence['id']}")
+                await alert(conn, event["workspace_id"], event["device_id"], f"geofence.{kind}:{fence['id']}",
+                            event["recorded_at"], severity="info")
 
 
 async def route_checks(conn, event):
@@ -138,20 +134,27 @@ async def route_checks(conn, event):
     )
 
 
-async def process_location(conn, payload):
-    did = payload["device_id"]
+async def process_location(conn, workspace_id, payload):
+    try:
+        did, location_id = UUID(payload["device_id"]), UUID(payload["location_id"])
+    except (TypeError, KeyError, ValueError, AttributeError):
+        return "outbox.invalid", {"reason": "invalid_location_reference"}
     dev = await one(
         conn,
-        "SELECT d.*,o.offline_seconds,o.stop_seconds,o.moving_speed FROM devices d JOIN organizations o ON o.id=d.workspace_id WHERE d.id=%s FOR UPDATE OF d",
-        (did,),
+        """SELECT d.*,o.offline_seconds,o.stop_seconds,o.moving_speed FROM devices d JOIN organizations o ON o.id=d.workspace_id
+           WHERE d.id=%s AND d.workspace_id=%s FOR UPDATE OF d""",
+        (did, workspace_id),
     )
     event = await one(
         conn,
-        "SELECT *,ST_X(coordinates::geometry) lng,ST_Y(coordinates::geometry) lat FROM location_events WHERE id=%s",
-        (payload["location_id"],),
+        """SELECT *,ST_X(coordinates::geometry) lng,ST_Y(coordinates::geometry) lat FROM location_events
+           WHERE id=%s AND workspace_id=%s AND device_id=%s""",
+        (location_id, workspace_id, did),
     )
-    if not dev or not event:
-        return "history.deleted", payload
+    if not dev:
+        return "outbox.invalid", {"reason": "unknown_device"}
+    if not event:
+        return "history.deleted", {"device_id": did}
     old = await one(
         conn,
         """SELECT *,ST_Distance(coordinates,%s::geography) delta_m,
@@ -232,7 +235,7 @@ async def process_location(conn, payload):
             "INSERT INTO stops(id,workspace_id,device_id,arrived_at,coordinates) VALUES (%s,%s,%s,%s,%s) ON CONFLICT(device_id) WHERE departed_at IS NULL DO NOTHING",
             (uuid4(), event["workspace_id"], did, stationary_since, anchor),
         )
-    elif new_state == "moving" or (old and old["anchor_distance"] > 30):
+    elif old and (not continuous or new_state == "moving" or old["anchor_distance"] > 30):
         await conn.execute(
             "UPDATE stops SET departed_at=%s WHERE device_id=%s AND departed_at IS NULL", (event["recorded_at"], did)
         )
@@ -282,8 +285,15 @@ async def drain_once():
         if not row["processed_at"]:
             topic, data = row["topic"], row["payload"]
             if topic == "location.received":
-                topic, data = await process_location(conn, data)
+                topic, data = await process_location(conn, row["workspace_id"], data)
             payload = {"id": str(row["id"]), "type": topic, "data": jsonable_encoder(data)}
+            if topic == "outbox.invalid":
+                await conn.execute(
+                    "UPDATE outbox SET processed_at=now(),published_at=now(),topic=%s,payload=%s WHERE id=%s",
+                    (topic, Jsonb(payload), row["id"]),
+                )
+                log.warning("Quarantined malformed location outbox row %s", row["id"])
+                return True
             await conn.execute(
                 "UPDATE outbox SET processed_at=now(),topic=%s,payload=%s WHERE id=%s",
                 (topic, Jsonb(payload), row["id"]),
@@ -300,7 +310,7 @@ async def drain_once():
 
 async def maintenance():
     async with pool.connection() as conn:
-        await conn.execute("SELECT pg_advisory_xact_lock(824133)")
+        await conn.execute("SELECT pg_advisory_xact_lock(824132)")
         offline = await many(
             conn,
             """UPDATE device_status s SET state='offline' FROM devices d,organizations o
@@ -364,8 +374,9 @@ async def run():
                         await asyncio.wait_for(stopping.wait(), timeout=0.1)
                     except asyncio.TimeoutError:
                         pass
-            except Exception:
-                log.exception("Worker iteration failed; durable outbox will retry")
+            except Exception as error:
+                # Database and network exceptions can include parameter values or request details.
+                log.error("Worker iteration failed; durable outbox will retry (%s)", type(error).__name__)
                 try:
                     await asyncio.wait_for(stopping.wait(), timeout=1)
                 except asyncio.TimeoutError:

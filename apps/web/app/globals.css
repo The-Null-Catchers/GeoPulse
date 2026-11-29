@@ -9,3 +9,22 @@
 .replay-events{margin:18px 0;padding:18px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}.replay-event-heading{display:flex;align-items:center;flex-wrap:wrap;gap:16px}.replay-event-heading h3{margin-right:auto}.replay-event-heading>span{font-size:12px;color:var(--muted)}.replay-event-heading label{display:flex;align-items:center;gap:8px;font-size:12px}.replay-event-list{display:flex;flex-direction:column;gap:8px;max-height:320px;overflow:auto}.replay-event-list button{justify-content:start;flex-wrap:wrap;gap:12px;text-align:left;font-size:12px}.replay-event-list time{font-variant-numeric:tabular-nums;color:var(--muted)}.replay-event-list .occurred{border-left:3px solid var(--accent)}.replay-notice{color:#f6c568;font-size:12px}.replay-event-paging{display:flex;gap:10px;margin-top:12px}
 .replay{flex-wrap:wrap;row-gap:8px}.replay input[type=date]{width:140px;flex:none}.replay input[type=time]{width:128px;flex:none}.replay input[type=range]{flex:1 1 120px;min-width:120px}.replay small{margin-left:auto}
 .distance-analytics{padding:18px;margin-bottom:18px;background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow-x:auto}.distance-heading{display:flex;align-items:end;flex-wrap:wrap;gap:12px;margin-bottom:14px}.distance-heading>div{margin-right:auto}.distance-heading p{font-size:11px;margin-top:8px}.distance-heading label{display:flex;flex-direction:column;gap:6px;font-size:11px;color:var(--muted)}.distance-heading select{max-width:210px}.distance-analytics meter{width:100%;min-width:80px;accent-color:var(--accent)}
+
+.fence-manager{display:grid;grid-template-columns:1fr 1fr;gap:22px;padding:18px;margin-top:18px}
+.fence-manager .table-title{padding:0 0 12px}
+.fence-list,.fence-form{display:grid;align-content:start;gap:12px}
+.fence-list article,.fence-events li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.fence-list small{display:block;margin-top:4px}
+.fence-form h3,.fence-events h3{margin:0}
+.fence-form label{display:grid;gap:5px}
+.fence-form textarea{width:100%;background:transparent;color:inherit;border:1px solid var(--line);border-radius:8px;padding:8px;resize:vertical}
+.fence-actions,.fence-coordinates{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.fence-coordinates label{flex:1 1 100px;min-width:0}
+.fence-form .fence-checkbox{display:flex;align-items:center;gap:8px}
+.fence-events{grid-column:1/-1}
+.fence-events ul{list-style:none;margin:0;padding:0}
+@media(max-width:780px){.fence-manager{grid-template-columns:1fr}}
+.metrics{grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}
+.device-actions{margin:12px 0}
+
+.map-loading{position:absolute;top:60px;left:14px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;pointer-events:none}

@@ -101,16 +101,26 @@ class PolygonQuery(Input):
         return validate_polygon(value)
 
 
-class Fence(Named):
+class FenceShape(Input):
     geometry: dict | None = None
     center: tuple[float, float] | None = None
     radius_m: float | None = Field(default=None, ge=10, le=100000)
-    dwell_seconds: int = Field(default=300, ge=1, le=86400)
-
     @field_validator("geometry")
     @classmethod
     def polygon(cls, value):
         return None if value is None else validate_polygon(value)
+
+
+class Fence(FenceShape, Named):
+    dwell_seconds: int = Field(default=300, ge=1, le=86400)
+    alert_on_transition: bool = False
+
+
+class FenceUpdate(FenceShape):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    dwell_seconds: int | None = Field(default=None, ge=1, le=86400)
+    enabled: bool | None = None
+    alert_on_transition: bool | None = None
 
 
 class RouteCreate(Named):
