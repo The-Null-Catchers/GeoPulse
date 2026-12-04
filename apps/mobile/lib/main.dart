@@ -310,7 +310,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget _operations(){final positioned=devices.where((d)=>d['lat']!=null&&d['lng']!=null).toList();return Column(children:[Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:DropdownButton<String>(
     value:workspace,isExpanded:true,onChanged:_changeWorkspace,
     items:workspaces.map((item)=>DropdownMenuItem<String>(value:item['id'] as String,child:Text(item['name'] as String))).toList(),
-  )),Expanded(child:FlutterMap(options:const MapOptions(initialCenter:LatLng(31.51,34.46),initialZoom:12),children:[TileLayer(urlTemplate:'https://tile.openstreetmap.org/{z}/{x}/{y}.png',userAgentPackageName:'org.geopulse.app'),MarkerLayer(markers:positioned.map((d)=>Marker(point:LatLng((d['lat'] as num).toDouble(),(d['lng'] as num).toDouble()),child:GestureDetector(onTap:()=>showModalBottomSheet(context:context,builder:(_)=>Padding(padding:const EdgeInsets.all(24),child:Text('${d['name']}\n${d['state']}\nSpeed ${d['speed']} m/s\nBattery ${d['battery_level']}%\nLast GPS ${d['recorded_at']}'))),child:Icon(Icons.navigation,color:d['state']=='moving'?Colors.tealAccent:Colors.amber)))).toList()),const RichAttributionWidget(attributions:[TextSourceAttribution('OpenStreetMap contributors')])])),SizedBox(height:220,child:ListView(children:[ListTile(title:Text('${devices.length} devices · ${alerts.where((a)=>a['state']!='resolved').length} open alerts'),subtitle:Text(operatorStatus)),
+  )),Expanded(child:FlutterMap(options:const MapOptions(initialCenter:LatLng(31.51,34.46),initialZoom:12),children:[TileLayer(urlTemplate:'https://tile.openstreetmap.org/{z}/{x}/{y}.png',userAgentPackageName:'org.geopulse.app'),MarkerLayer(markers:positioned.map((d)=>Marker(point:LatLng((d['lat'] as num).toDouble(),(d['lng'] as num).toDouble()),child:GestureDetector(onTap:()=>showModalBottomSheet(context:context,builder:(_)=>Padding(padding:const EdgeInsets.all(24),child:Text('${d['name']}\n${d['state']}\nSpeed ${d['speed']} m/s\nBattery ${d['battery_level']}%\nLast GPS ${d['recorded_at']}'))),child:Icon(Icons.navigation,color:d['state']=='moving'?Colors.tealAccent:Colors.amber)))).toList()),ExpandableAttributionLayer(
+    alignment: Alignment.bottomRight,
+    expandedBuilder: (context) => const Padding(
+      padding: EdgeInsets.all(8),
+      child: Text.rich(TextSpan(children: [
+        TextSpan(text: '© OpenStreetMap contributors'),
+      ])),
+    ),
+  )])),SizedBox(height:220,child:ListView(children:[ListTile(title:Text('${devices.length} devices · ${alerts.where((a)=>a['state']!='resolved').length} open alerts'),subtitle:Text(operatorStatus)),
   ...alerts.where((a)=>a['state']!='resolved').take(10).map((a)=>ListTile(leading:const Icon(Icons.notifications_outlined),
     title:Text(a['kind'] as String),subtitle:Text('${a['device_name']} · ${a['recorded_at']??a['created_at']}'))),
   ...devices.map((d)=>ListTile(leading:const Icon(Icons.local_shipping_outlined),title:Text(d['name']),subtitle:Text('${d['state']} · ${d['recorded_at']??'No signal'}')))]))]);}
