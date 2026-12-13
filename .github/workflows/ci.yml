@@ -32,6 +32,13 @@ jobs:
       PYTHONPATH: apps/api:apps:packages
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Enforce organization English policy
+        uses: The-Null-Catchers/.github/.github/actions/english-policy-check@7605ad8591ad02f869b48cf0b0e9e75ca5c6fba4
+        with:
+          base-sha: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          head-sha: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
